@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>城棋 · 一版</title>
+<style>
+ html,body{margin:0;background:#efe6d6;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#3a3128}
+ .wrap{max-width:820px;margin:0 auto;padding:10px 10px 24px}
+ h1{font-size:17px;font-weight:600;margin:8px 0 2px;letter-spacing:.5px}
+ .sub{font-size:13px;color:#6b5f4f;margin:0 0 8px;line-height:1.6}
+ .board{position:relative;width:100%;aspect-ratio:1/1;border-radius:10px;overflow:hidden;box-shadow:0 2px 14px rgba(60,45,25,.18)}
+ canvas{width:100%;height:100%;display:block;touch-action:manipulation}
+ .bar{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
+ button{font-size:15px;padding:10px 16px;min-height:44px;border-radius:9px;border:1px solid #b6a68c;background:#fbf6ec;color:#3a3128}
+ button:active{background:#efe2cc}
+ .who{font-size:14px;color:#6b5f4f}
+ .note{font-size:12.5px;color:#7d7263;margin-top:12px;line-height:1.7}
+</style></head><body>
+<div class="wrap">
+ <h1>城棋 · 第一版棋盘</h1>
+ <p class="sub">点在街口上落子。子上的数字是它的气；气没了就被拿走。虚线的两头是内城的南北门，中间一段穿过宫城。</p>
+ <div class="board"><canvas id="cv"></canvas></div>
+ <div class="bar">
+   <button id="pass">我停一手</button>
+   <button id="undo">悔一手</button>
+   <button id="reset">重来</button>
+   <span class="who" id="who">该黑走（你执黑）</span>
+ </div>
+ <p class="note">这张棋盘是从画里长出来的：竖 7 条街、横 7 条街，一共 44 个街口、67 段路。内城挡在中间，只有中轴上的南北两门能穿过去；东边那条河上没桥的地方，路是断的。</p>
+</div>
+<script>
+const NODES=[[265, 293], [390, 293], [497, 293], [627, 293], [754, 293], [870, 293], [265, 412], [390, 412], [497, 412], [627, 412], [754, 412], [870, 412], [993, 412], [265, 516], [390, 516], [627, 452], [870, 516], [993, 516], [265, 613], [390, 613], [627, 698], [870, 613], [993, 613], [265, 742], [390, 742], [497, 742], [627, 742], [754, 742], [870, 742], [993, 742], [265, 858], [390, 858], [497, 858], [627, 858], [754, 858], [870, 858], [993, 858], [265, 970], [390, 970], [497, 970], [627, 970], [754, 970], [870, 970], [993, 970]], NB=[[1, 6], [0, 2, 7], [1, 3, 8], [2, 4, 9], [3, 5, 10], [4, 11], [0, 7, 13], [1, 6, 8, 14], [2, 7, 9], [3, 8, 10, 15], [4, 9, 11], [5, 10, 12, 16], [11, 17], [6, 14, 18], [7, 13, 19], [9, 20], [11, 17, 21], [12, 16, 22], [13, 19, 23], [14, 18, 24], [15, 26], [16, 22, 28], [17, 21, 29], [18, 24, 30], [19, 23, 25, 31], [24, 26, 32], [20, 25, 27, 33], [26, 28, 34], [21, 27, 35], [22, 36], [23, 31, 37], [24, 30, 32, 38], [25, 31, 33, 39], [26, 32, 34, 40], [27, 33, 35, 41], [28, 34, 36, 42], [29, 35, 43], [30, 38], [31, 37, 39], [32, 38, 40], [33, 39, 41], [34, 40, 42], [35, 41, 43], [36, 42]], EDGES=[[0, 1], [0, 6], [1, 2], [1, 7], [2, 3], [2, 8], [3, 4], [3, 9], [4, 5], [4, 10], [5, 11], [6, 7], [6, 13], [7, 8], [7, 14], [8, 9], [9, 10], [9, 15], [10, 11], [11, 12], [11, 16], [12, 17], [13, 14], [13, 18], [14, 19], [15, 20], [16, 17], [16, 21], [17, 22], [18, 19], [18, 23], [19, 24], [20, 26], [21, 22], [21, 28], [22, 29], [23, 24], [23, 30], [24, 25], [24, 31], [25, 26], [25, 32], [26, 27], [26, 33], [27, 28], [27, 34], [28, 35], [29, 36], [30, 31], [30, 37], [31, 32], [31, 38], [32, 33], [32, 39], [33, 34], [33, 40], [34, 35], [34, 41], [35, 36], [35, 42], [36, 43], [37, 38], [38, 39], [39, 40], [40, 41], [41, 42], [42, 43]], GATE=[15, 20];
+window.__dbg=()=>({board:board.slice(),turn});
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+let img=new Image(), board=new Array(NODES.length).fill(0), turn=1, hist=[];
+img.src='city_board.jpg';
+img.onload=()=>{resize();draw()};
+window.addEventListener('resize',()=>{resize();draw()});
+function resize(){ const r=cv.getBoundingClientRect(), dpr=window.devicePixelRatio||1;
+  cv.width=Math.round(r.width*dpr); cv.height=Math.round(r.height*dpr); ctx.setTransform(dpr,0,0,dpr,0,0); }
+function S(){ const r=cv.getBoundingClientRect(); return r.width/1254; }   // 图是 1254 坐标系
+function draw(){
+ const r=cv.getBoundingClientRect(), s=S();
+ ctx.clearRect(0,0,r.width,r.height);
+ if(img.complete){ ctx.drawImage(img,0,0,r.width,r.height); ctx.fillStyle='rgba(248,241,228,.28)'; ctx.fillRect(0,0,r.width,r.height); }
+ // 路
+ ctx.lineWidth=Math.max(1.6,9*s);
+ for(const [a,b] of EDGES){
+   const A=NODES[a], B=NODES[b];
+   const gate=(a===GATE[0]&&b===GATE[1])||(a===GATE[1]&&b===GATE[0]);
+   ctx.setLineDash(gate?[26*s,18*s]:[]);
+   ctx.strokeStyle=gate?'rgba(150,52,32,.95)':'rgba(70,52,30,.62)';
+   ctx.beginPath(); ctx.moveTo(A[0]*s,A[1]*s); ctx.lineTo(B[0]*s,B[1]*s); ctx.stroke();
+ }
+ ctx.setLineDash([]);
+ // 空街口：小空心圈
+ for(let i=0;i<NODES.length;i++){
+   if(board[i]!==0) continue;
+   const [x,y]=NODES[i];
+   ctx.beginPath(); ctx.arc(x*s,y*s,15*s,0,Math.PI*2);
+   ctx.fillStyle='rgba(253,250,243,.9)'; ctx.fill();
+   ctx.lineWidth=Math.max(1.2,5*s); ctx.strokeStyle='rgba(60,46,28,.6)'; ctx.stroke();
+ }
+ // 棋子：大实心圆 + 气数
+ for(let i=0;i<NODES.length;i++){
+   if(board[i]===0) continue;
+   const [x,y]=NODES[i], g=libs(i), cx=x*s, cy=y*s, R=44*s;
+   ctx.save();
+   ctx.beginPath(); ctx.arc(cx,cy+R*0.12,R,0,Math.PI*2); ctx.fillStyle='rgba(40,30,15,.28)'; ctx.fill();
+   ctx.beginPath(); ctx.arc(cx,cy,R,0,Math.PI*2);
+   ctx.fillStyle=board[i]===1?'#211d19':'#fbf7ee'; ctx.fill();
+   ctx.lineWidth=Math.max(1,4*s); ctx.strokeStyle=board[i]===1?'#0d0b09':'#6d6151'; ctx.stroke();
+   ctx.fillStyle=board[i]===1?'#f7f1e4':'#2a231b';
+   ctx.font=`700 ${Math.round(48*s)}px -apple-system,"PingFang SC",sans-serif`;
+   ctx.textAlign='center'; ctx.textBaseline='middle';
+   ctx.fillText(String(g), cx, cy+2*s);
+   ctx.restore();
+ }
+}
+function libs(i){ let c=0; for(const j of NB[i]) if(board[j]===0) c++; return c; }
+function group(start){ // 连着的同色子
+ const col=board[start], seen=new Set([start]), st=[start];
+ while(st.length){ const k=st.pop(); for(const j of NB[k]) if(board[j]===col && !seen.has(j)){seen.add(j); st.push(j);} }
+ return [...seen];
+}
+function groupLibs(g){ let s=new Set(); for(const k of g) for(const j of NB[k]) if(board[j]===0) s.add(j); return s.size; }
+function place(i){
+ if(board[i]!==0) return;
+ const snap=board.slice();
+ board[i]=turn;
+ // 提对方
+ for(let k=0;k<board.length;k++){
+   if(board[k]===0||board[k]===turn) continue;
+   const g=group(k); if(groupLibs(g)===0) for(const j of g) board[j]=0;
+ }
+ // 自己没气 -> 这手不合法，撤回
+ const g=group(i);
+ if(groupLibs(g)===0){ board=snap.slice(); return; }
+ hist.push(snap); turn=-turn; draw(); updateWho();
+}
+function updateWho(){ document.getElementById('who').textContent = turn===1?'该黑走（你执黑）':'该白走'; }
+cv.addEventListener('click', e=>{
+ const r=cv.getBoundingClientRect(), s=S();
+ const x=(e.clientX-r.left)/s, y=(e.clientY-r.top)/s;
+ let best=-1, bd=1e9;
+ for(let i=0;i<NODES.length;i++){ const d=Math.hypot(NODES[i][0]-x,NODES[i][1]-y); if(d<bd){bd=d; best=i;} }
+ if(bd<=60) place(best);
+});
+document.getElementById('reset').onclick=()=>{ board.fill(0); turn=1; hist=[]; draw(); updateWho(); };
+document.getElementById('undo').onclick=()=>{ if(hist.length){ board=hist.pop(); turn=-turn; draw(); updateWho(); } };
+document.getElementById('pass').onclick=()=>{ turn=-turn; draw(); updateWho(); };
+</script></body></html>
