@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>最后一口气 · 沙卒</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at top,#fffcf0,transparent 76%),#e7dec8;color:#332e28;font:16px/1.55 'Songti SC',SimSun,serif;min-height:100svh;display:grid;place-items:center}
+main{width:min(94vw,486px,63svh);min-width:min(94vw,320px);padding:14px 0 20px}
+header,footer,.meter,section{display:flex;align-items:center}
+header{justify-content:center;gap:12px}
+h1{margin:0;letter-spacing:.12em;font: bold clamp(29px,8vw,40px) KaiTi,STKaiti,serif}
+.seal{background:#a73825;color:#fff6e2;writing-mode:vertical-rl;padding:4px 2px;font:bold 14px serif;letter-spacing:2px;transform:rotate(5deg);outline:1px solid #a73825;outline-offset:2px}
+.goal{text-align:center;margin:10px 0 14px}
+.goal b,section strong{color:#753c82}
+.map{position:relative;aspect-ratio:1;background:url(assets/city_board.jpg) center/cover;box-shadow:0 5px 18px #58391833;outline:1px solid #785630aa;outline-offset:-4px;isolation:isolate}
+.map:before{content:'';position:absolute;inset:0;background:radial-gradient(closest-side,#fff5de99,transparent 140%)}
+svg{position:absolute;inset:17%;width:66%;height:66%;overflow:visible;filter:drop-shadow(0 0 2px #fff4cf)}
+#grid{position:absolute;inset:6%;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr)}
+button{touch-action:manipulation;cursor:pointer;font:inherit;color:inherit;min-width:44px;min-height:44px;background:none;border:none;padding:0;-webkit-tap-highlight-color:transparent}
+#grid button{display:grid;place-items:center;position:relative}
+#grid button:before{content:'';width:15%;aspect-ratio:1;border-radius:50%;background:#453421;border:2px solid #fff2cd;box-shadow:0 1px 4px #251f17aa}
+#grid .air:before{width:34%;background:#f5ffff;border:3px solid #17689d;box-shadow:0 0 0 3px #fcf9e8,0 1px 9px #154966}
+.air:after{content:'';position:absolute;width:48%;aspect-ratio:1;border:3px solid #2075ac;border-radius:50%;animation:breathe 2s ease-out infinite}
+#grid .last:before{border-color:#ab3824}
+.last:after{border-color:#ab3824;animation-duration:1s}
+#grid img{position:absolute;width:75%;pointer-events:none;filter:drop-shadow(0 0 2px white) drop-shadow(1px 4px 2px #33201688)}
+.land{animation:land .34s ease-out}
+.tremble{animation:tremble 1s infinite}
+.gone{animation:gone .78s ease-in forwards}
+@keyframes breathe{from{transform:scale(.78)}to{transform:scale(1.65);opacity:0}}
+@keyframes land{from{transform:translateY(-30%) scale(1.2)}55%{transform:scale(1.1,.88)}}
+@keyframes tremble{45%,55%{transform:translateX(2%) scale(.94)}50%{transform:translateX(-3%) scale(.94)}}
+@keyframes gone{35%{transform:translateY(-18%) rotate(-15deg)}100%{opacity:0;transform:translateY(-48%) scale(.25) rotate(65deg);filter:blur(9px)}}
+.meter{justify-content:center;gap:14px;padding:10px 0;color:#1d567e;font-weight:bold;border-bottom:1px solid #98774977}
+#count{font-size:25px;line-height:1.2}
+#dots{display:flex;gap:7px}
+#dots i{width:14px;height:14px;border-radius:50%;border:1px solid #ad9f85}
+#dots .on{background:currentColor;border:2px solid ivory;outline:1px solid currentColor}
+section{gap:14px;min-height:118px;padding:8px 4%}
+section img{height:96px;width:44px;object-fit:contain;filter:drop-shadow(0 3px 2px #64361033)}
+section strong{font-size:15px}
+#line{margin:3px 0 0;min-height:3.1em;font-weight:600}
+footer{gap:12px;justify-content:center}
+footer button{border:1px solid #866c4d;border-radius:3px;width:38%;font-weight:bold;letter-spacing:.12em}
+footer button:last-child{background:#48392e;color:#fff7e2}
+button:disabled{opacity:.45;cursor:default}
+@media(prefers-reduced-motion:reduce){*,:after{animation-duration:.01s!important;animation-iteration-count:1!important}}
+</style>
+<main>
+ <header><span class="seal">沙卒</span><h1>最后一口气</h1></header>
+ <p class="goal">你执<b>紫方</b> · 点空街口，围住蓝方四人</p>
+ <div class="map">
+  <svg viewBox="0 0 300 300" aria-hidden="true">
+   <path id="roads" d="M0 0H300V300H0Z M100 0V300 M200 0V300 M0 100H300 M0 200H300" fill="none" stroke="#fff4d9" stroke-width="7"/>
+   <path d="M0 0H300V300H0Z M100 0V300 M200 0V300 M0 100H300 M0 200H300" fill="none" stroke="#543e2b" stroke-width="2.6"/>
+   <path d="M100 0V100 M0 100H200" fill="none" stroke="#226497" stroke-width="11" id="link"/>
+  </svg>
+  <div id="grid"></div>
+ </div>
+ <div aria-live="polite">
+  <div class="meter">阿智一队<span id="dots"></span><span><span id="count"></span> 口气</span></div>
+  <section><img id="actor" alt=""><div><strong id="name"></strong><p id="line"></p></div></section>
+ </div>
+ <footer><button id="undo">退一步</button><button id="reset">重新围城</button></footer>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const initial = [0,1,0,0, 1,1,1,2, 0,2,0,0, 0,0,0,0];
+const historyBoards = [];
+let board = initial;
+let reveal = false;
+const cells = board.map((_,point)=>{
+  const cell = document.createElement('button');
+  cell.onclick = ()=>play(point);
+  get('grid').append(cell);
+  return cell;
+});
+function neighbors(point){
+  return [point-4,point+4,point-1,point+1].filter(next=>next>=0 && next<16 &&
+    (Math.abs(next-point)===4 || Math.floor(next/4)===Math.floor(point/4)));
+}
+function group(state,start){
+  const members = new Set([start]), air = new Set();
+  for(const point of members){
+    for(const next of neighbors(point)){
+      if(!state[next]) air.add(next);
+      else if(state[next]===state[start]) members.add(next);
+    }
+  }
+  return {members,air};
+}
+function attempt(point){
+  const next = board.slice();
+  next[point] = 2;
+  for(const near of neighbors(point)){
+    if(next[near]!==1) continue;
+    const enemy = group(next,near);
+    if(!enemy.air.size) for(const captured of enemy.members) next[captured]=0;
+  }
+  return group(next,point).air.size ? next : null;
+}
+function say(text,blue=false){
+  get('actor').src = blue?'assets/piece_azhi.png':'assets/piece_daxiaojie.png';
+  get('name').textContent = blue?'阿智':'大小姐';
+  get('name').style.color = blue?'#1d567e':'';
+  get('line').textContent = text;
+}
+function draw(placed=-1,removed=[]){
+  const air = board[1]?group(board,1).air:new Set();
+  const count = air.size;
+  get('count').textContent = count;
+  get('dots').innerHTML = '<i class="on"></i>'.repeat(count)+'<i></i>'.repeat(4-count);
+  get('dots').parentElement.style.color = count<=1?'#a43723':'';
+  get('link').style.visibility = count?'visible':'hidden';
+  get('undo').disabled = !historyBoards.length;
+  get('reset').textContent = count?'重新围城':'再围一次';
+  cells.forEach((cell,point)=>{
+    const marked = air.has(point) && (count>1 || reveal);
+    cell.className = marked?(count===1?'air last':'air'):'';
+    cell.setAttribute('aria-label',`${Math.floor(point/4)+1}行${point%4+1}列，${['空街口','阿智','大小姐'][board[point]]}${marked?'，蓝方的气':''}`);
+    cell.replaceChildren();
+    if(!board[point] && !removed.includes(point)) return;
+    const image = new Image();
+    image.alt = '';
+    image.src = board[point]===2?'assets/piece_top_purple.png':'assets/piece_top_blue.png';
+    if(removed.includes(point)){
+      image.className='gone';
+      image.onanimationend = ()=>image.remove();
+    }else if(placed===point) image.className='land';
+    else if(count===1 && board[point]===1) image.className='tremble';
+    cell.append(image);
+  });
+  if(!count) say('一口气也没了！我们四个连在一起，就一起被提走了。',true);
+  else if(count===1) say('还剩一口气！我把圈藏起来了。你找得到吗？',true);
+  else if(count===2) say('看左上角！我们两个人挨着同一个空街口，也只算一口气。',true);
+  else if(count===3) say('少了一口！斜着的空街口不算，得沿街直走一步。',true);
+  else say('蓝方上下左右紧挨的空街口，就是他们的「气」。点个蓝圈试试。');
+}
+function play(point){
+  if(!board[1]) return;
+  if(board[point]) return say(board[point]===1?'蓝线连着的四个人，共用一份气。找他们身边的空街口。':'这里有自己人啦，换个空街口。');
+  const next = attempt(point);
+  if(!next){
+    cells[point].animate([{transform:'translateX(-5px)'},{transform:'translateX(5px)'},{transform:'none'}],{duration:150,iterations:2});
+    return say(point===0?'现在下在角里，我会先没气。等它成了蓝方最后一口气再来！':'这手会让自己没气，不能下。换个街口，或退一步。');
+  }
+  const previous = board;
+  historyBoards.push(previous);
+  board = next;
+  const missed = board[1] && !group(previous,1).air.has(point);
+  reveal = !!missed;
+  draw(point,previous.flatMap((value,index)=>value===1 && !board[index]?[index]:[]));
+  if(missed) say('这里没紧挨着蓝方，他们一口气都没少。看看亮圈在哪儿。');
+  if(board[1] && !board.some((value,index)=>!value && attempt(index))) say('自己人也挤得没气了。退一步，给紫方留个空街口。');
+}
+get('undo').onclick = ()=>{board=historyBoards.pop()||initial;reveal=false;draw()};
+get('reset').onclick = ()=>{historyBoards.length=0;board=initial;reveal=false;draw()};
+draw();
+</script>
+</html>
