@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<title>围 · 沙卒</title>
+<style>
+html,body{margin:0;height:100%;background:#f3ead6;overflow:hidden;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100vw;height:100vh;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+"use strict";
+try{
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+let W=0,H=0,dpr=1,baseW=0,bs=1,ox=0,oy=0,r=30;
+
+// 城里的 16 个街口（坐标按 1254 底图）
+const NODES=[[265,293],[497,293],[754,293],[993,293],
+             [265,516],[497,516],[754,516],[993,516],
+             [265,742],[497,742],[754,742],[993,742],
+             [265,970],[497,970],[754,970],[993,970]];
+const NB=[[1,4],[0,2,5],[1,3,6],[2,7],[0,5,8],[1,4,6,9],[2,5,7,10],[3,6,11],
+          [4,9,12],[5,8,10,13],[6,9,11,14],[7,10,15],[8,13],[9,12,14],[10,13,15],[11,14]];
+const EDGES=[[0,1],[0,4],[1,2],[1,5],[2,3],[2,6],[3,7],[4,5],[4,8],[5,6],[5,9],[6,7],[6,10],[7,11],
+             [8,9],[8,12],[9,10],[9,13],[10,11],[10,14],[11,15],[12,13],[13,14],[14,15]];
+
+const BLUE=1, PURPLE=2;   // 蓝=阿智(后手) / 紫=大小姐(先手，玩家)
+const city=new Image(); city.src='assets/city.jpg';
+const IMG={};
+IMG[BLUE]=new Image(); IMG[BLUE].src='assets/soldier_azhi.png';
+IMG[PURPLE]=new Image(); IMG[PURPLE].src='assets/soldier_daxiaojie.png';
+
+let board=new Int8Array(16);
+let toMove=PURPLE, over=false, winner=0;
+let caps={1:0,2:0};
+let hist=[];
+let parts=[], stamps=[], rings=[], floats=[];
+let placeT={}, lastMove=-1, lastT=0;
+let shake=0, aiAt=0, thinking=false;
+let msg='', sub='';
+let t0=performance.now(), now=0, last=performance.now();
+
+// ---------- 规则 ----------
+function group(b,i){ const col=b[i], seen=new Set([i]), st=[i], libs=new Set();
+  while(st.length){ const x=st.pop(); for(const n of NB[x]){ if(b[n]===0) libs.add(n); else if(b[n]===col && !seen.has(n)){ seen.add(n); st.push(n); } } }
+  return {stones:[...seen], libs:[...libs]}; }
+function clone(b){ return Int8Array.from(b); }
+function tryMove(b,i,col){
+  if(b[i]!==0) return null;
+  const nb=clone(b); nb[i]=col;
+  const g=group(nb,i); let capsArr=[];
+  for(const n of NB[i]) if(nb[n] && nb[n]!==col){ const gg=group(nb,n); if(gg.libs.length===0) capsArr=capsArr.concat(gg.stones); }
+  capsArr=[...new Set(capsArr)];
+  if(g.libs.length===0 && capsArr.length===0) return {illegal:true};
+  capsArr.forEach(s=>nb[s]=0);
+  return {board:nb, caps:capsArr};
+}
+function legalMoves(b,col){ const out=[]; for(let i=0;i<16;i++){ const m=tryMove(b,i,col); if(m && !m.illegal) out.push(i); } return out; }
+function stones(b,col){ let n=0; for(let i=0;i<16;i++) if(b[i]===col) n++; return n; }
+function libSum(b,col){ const seen=new Set(); let s=0;
+  for(let i=0;i<16;i++) if(b[i]===col && !seen.has(i)){ const g=group(b,i); g.stones.forEach(x=>seen.add(x)); s+=g.libs.length; } return s; }
+
+// ---------- 电脑（蓝方）----------
+function evalFor(b,col){
+  const me=stones(b,col), op=stones(b,3-col);
+  return 14*(me-op) + 2.2*(libSum(b,col)-libSum(b,3-col));
+}
+function negamax(b,col,depth,alpha,beta){
+  const mv=legalMoves(b,col);
+  if(depth<=0 || !mv.length) return evalFor(b,col);
+  let best=-1e9;
+  for(const m of mv){
+    const res=tryMove(b,m,col); const v=-negamax(res.board,3-col,depth-1,-beta,-alpha);
+    if(v>best) best=v;
+    if(best>alpha) alpha=best;
+    if(alpha>=beta) break;
+  }
+  return best;
+}
+function aiPick(b,col){
+  const mv=legalMoves(b,col);
+  if(!mv.length) return -1;
+  const scored=mv.map(m=>{ const res=tryMove(b,m,col); return {m:m, v:evalFor(res.board,col)}; })
+                 .sort((a,b2)=>b2.v-a.v);
+  const top=scored.slice(0, Math.min(3,scored.length));
+  return top[Math.floor(Math.random()*top.length)].m;
+}
+
+// ---------- 音效 ----------
+let ac=null;
+function AU(){ if(!ac){ try{ ac=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return null; } } if(ac.state==='suspended') ac.resume(); return ac; }
+function noise(dur){ const a=AU(); const n=Math.floor(a.sampleRate*dur); const buf=a.createBuffer(1,n,a.sampleRate); const d=buf.getChannelData(0);
+  for(let i=0;i<n;i++) d[i]=Math.random()*2-1; return buf; }
+function sPlace(){ const a=AU(); if(!a) return; const t=a.currentTime;
+  const o=a.createOscillator(), g=a.createGain(); o.type='sine'; o.frequency.setValueAtTime(330,t); o.frequency.exponentialRampToValueAtTime(120,t+0.12);
+  g.gain.setValueAtTime(0.30,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.18); o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+0.2);
+  const s=a.createBufferSource(); s.buffer=noise(0.05); const bp=a.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=1400;
+  const sg=a.createGain(); sg.gain.setValueAtTime(0.14,t); sg.gain.exponentialRampToValueAtTime(0.001,t+0.07);
+  s.connect(bp); bp.connect(sg); sg.connect(a.destination); s.start(t); s.stop(t+0.08); }
+function sDrum(v){ const a=AU(); if(!a) return; const t=a.currentTime;
+  const o=a.createOscillator(), g=a.createGain(); o.type='sine'; o.frequency.setValueAtTime(170,t); o.frequency.exponentialRampToValueAtTime(48,t+0.4);
+  g.gain.setValueAtTime(v||0.85,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.5); o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+0.55);
+  const s=a.createBufferSource(); s.buffer=noise(0.4); const bp=a.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=1000; bp.Q.value=0.8;
+  const sg=a.createGain(); sg.gain.setValueAtTime(0.26,t); sg.gain.exponentialRampToValueAtTime(0.001,t+0.4);
+  s.connect(bp); bp.connect(sg); sg.connect(a.destination); s.start(t); s.stop(t+0.45); }
+function sSand(){ const a=AU(); if(!a) return; const t=a.currentTime;
+  const s=a.createBufferSource(); s.buffer=noise(1.4); const bp=a.createBiquadFilter(); bp.type='bandpass';
+  bp.frequency.setValueAtTime(2800,t); bp.frequency.exponentialRampToValueAtTime(800,t+1.1); bp.Q.value=0.9;
+  const g=a.createGain(); g.gain.setValueAtTime(0.001,t); g.gain.linearRampToValueAtTime(0.13,t+0.06); g.gain.exponentialRampToValueAtTime(0.001,t+1.2);
+  s.connect(bp); bp.connect(g); g.connect(a.destination); s.start(t); s.stop(t+1.3); }
+function sNo(){ const a=AU(); if(!a) return; const t=a.currentTime;
+  const o=a.createOscillator(), g=a.createGain(); o.type='sine'; o.frequency.setValueAtTime(200,t); o.frequency.exponentialRampToValueAtTime(110,t+0.13);
+  g.gain.setValueAtTime(0.14,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.18); o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+0.2); }
+
+// ---------- 尺寸 ----------
+function resize(){
+  W=innerWidth; H=innerHeight; dpr=Math.min(devicePixelRatio||1,2);
+  cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  baseW=Math.min(W*1.30, H*0.80);
+  bs=baseW/1254;
+  ox=W/2-627*bs; oy=H*0.30-baseW*0.30;
+  r=(497-265)*bs*0.38; if(r<16) r=16;
+  if(oy<baseW*0.05) oy=baseW*0.05;
+}
+addEventListener('resize',resize);
+function sx(ix,iy){ return [ox+ix*bs, oy+iy*bs]; }
+
+// ---------- 开局 ----------
+function start(){
+  board=new Int8Array(16);
+  board[5]=PURPLE; board[6]=PURPLE; board[9]=BLUE; board[10]=BLUE;   // 开局残局：两家已经在街上顶住了
+  toMove=PURPLE; over=false; winner=0; caps={1:0,2:0};
+  hist=[]; parts=[]; stamps=[]; rings=[]; floats=[]; placeT={}; lastMove=-1; thinking=false; aiAt=0; shake=0;
+  msg='该你了。'; sub='点街口放人。围住蓝卒、断了气，就能提掉它。';
+}
+function doMove(i,col,isPlayer){
+  const res=tryMove(board,i,col); if(!res || res.illegal) return false;
+  hist.push({board:clone(board), caps:{1:caps[1],2:caps[2]}, toMove:toMove});
+  board=res.board; placeT[i]=performance.now(); lastMove=i; lastT=performance.now();
+  const [px,py]=sx(NODES[i][0],NODES[i][1]);
+  rings.push({x:px,y:py,r0:r*0.4,r1:r*2.0,life:0,max:0.45,col:col===PURPLE?'120,80,200':'40,110,190',w:3});
+  sPlace();
+  if(res.caps.length){
+    caps[col]+=res.caps.length;
+    res.caps.forEach(c=>{
+      const [cx,cy]=sx(NODES[c][0],NODES[c][1]);
+      for(let k=0;k<26;k++){
+        const a=Math.random()*Math.PI*2, sp=0.5+Math.random()*2.6;
+        parts.push({x:cx+(Math.random()-0.5)*r,y:cy+(Math.random()-0.5)*r,vx:Math.cos(a)*sp*0.8,vy:Math.sin(a)*sp*0.6-0.9,
+          life:0,max:0.9+Math.random()*0.9,sz:1+Math.random()*2.6,sh:Math.random(),
+          col:col===PURPLE?'226,196,140':'150,200,236'});
+      }
+      rings.push({x:cx,y:cy,r0:r*0.5,r1:r*3.0,life:0,max:0.55,col:'200,120,60',w:3});
+    });
+    stamps.push({x:px,y:py,t:0,n:res.caps.length,by:col});
+    shake=Math.max(shake,col===PURPLE?10:6);
+    sDrum(col===PURPLE?0.9:0.55); sSand();
+  }
+  return true;
+}
+function nextTurn(){
+  if(over) return;
+  const myMoves=legalMoves(board,PURPLE).length, aiMoves=legalMoves(board,BLUE).length;
+  if(!myMoves){ finish(); return; }
+  if(!aiMoves){ toMove=PURPLE; msg='蓝方没地方下了。'; return; }
+}
+function finish(){
+  over=true;
+  const p=stones(board,PURPLE)+caps[PURPLE], b=stones(board,BLUE)+caps[BLUE];
+  winner = p>b?PURPLE:(b>p?BLUE:0);
+  msg = winner===PURPLE?'城是你的了。':(winner===BLUE?'蓝方守住了。':'谁也没占到。');
+  sub = '提子 '+caps[PURPLE]+' 比 '+caps[BLUE]+'。';
+}
+function undo(){
+  if(!hist.length||thinking) return;
+  let s=hist.pop();
+  if(hist.length && s.toMove===BLUE){ /* 回到自己那手 */ }
+  board=s.board; caps=s.caps; toMove=PURPLE; over=false; parts=[]; stamps=[]; placeT={}; msg='退一步。'; sub='';
+}
+
+// ---------- 交互 ----------
+function nodeAt(x,y){ let best=-1,bd=1e9;
+  for(let i=0;i<16;i++){ const [px,py]=sx(NODES[i][0],NODES[i][1]); const d=Math.hypot(px-x,py-y); if(d<bd){bd=d;best=i;} }
+  return bd<r*1.8?best:-1;
+}
+let BTN=[];
+function btnAt(x,y){ for(const b of BTN){ if(x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h){ b.fn(); return true; } } return false; }
+cv.addEventListener('pointerdown',(e)=>{
+  e.preventDefault(); AU();
+  if(btnAt(e.clientX,e.clientY)) return;
+  if(over||thinking||toMove!==PURPLE) return;
+  const i=nodeAt(e.clientX,e.clientY); if(i<0) return;
+  if(board[i]!==0) return;
+  const probe=tryMove(board,i,PURPLE);
+  if(probe && probe.illegal){ floats.push({x:sx(NODES[i][0],NODES[i][1])[0],y:sx(NODES[i][0],NODES[i][1])[1],t:0,txt:'这儿我下去就没气'}); sNo(); return; }
+  if(!doMove(i,PURPLE,true)) return;
+  toMove=BLUE; thinking=true; aiAt=performance.now()+500;
+  msg = caps[PURPLE]?'提了它 '+caps[PURPLE]+' 子。':'轮到蓝方。';
+},{passive:false});
+
+function aiTurn(){
+  const mv=aiPick(board,BLUE);
+  thinking=false;
+  if(mv<0){ toMove=PURPLE; msg='蓝方没地方下了。'; return; }
+  doMove(mv,BLUE,false);
+  toMove=PURPLE;
+  nextTurn();
+  if(!over) msg = caps[BLUE]?'它提了我 '+caps[BLUE]+' 子。':'该你了。';
+}
+
+// ---------- 绘制 ----------
+function rr(x,y,w,h,rad){ ctx.beginPath(); ctx.moveTo(x+rad,y); ctx.arcTo(x+w,y,x+w,y+h,rad); ctx.arcTo(x+w,y+h,x,y+h,rad); ctx.arcTo(x,y+h,x,y,rad); ctx.arcTo(x,y,x+w,y,rad); ctx.closePath(); }
+
+function drawSoldier(px,py,col,sc,al,bob){
+  sc=sc||1; al=al===undefined?1:al; bob=bob||0;
+  const img=IMG[col];
+  ctx.save(); ctx.globalAlpha=al;
+  // 落在街口的小圆盘
+  const base = col===PURPLE?'rgba(126,80,190,0.20)':'rgba(44,112,180,0.20)';
+  ctx.beginPath(); ctx.ellipse(px,py+r*0.30,r*0.62*sc,r*0.26*sc,0,0,7);
+  ctx.fillStyle=base; ctx.fill();
+  ctx.beginPath(); ctx.ellipse(px,py+r*0.30,r*0.62*sc,r*0.26*sc,0,0,7);
+  ctx.strokeStyle=col===PURPLE?'rgba(110,70,175,0.55)':'rgba(40,100,170,0.55)'; ctx.lineWidth=Math.max(1,r*0.05); ctx.stroke();
+  if(img.complete && img.naturalWidth){
+    const H2=r*2.35*sc, W2=H2*(img.naturalWidth/img.naturalHeight);
+    ctx.save();
+    ctx.shadowColor='rgba(60,45,30,0.35)'; ctx.shadowBlur=r*0.45; ctx.shadowOffsetY=r*0.12;
+    ctx.drawImage(img, px-W2/2, py+r*0.30-H2+bob, W2, H2);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function draw(ts){
+  now=(performance.now()-t0)/1000;
+  const dt=Math.min(0.05,(ts-last)/1000||0.016); last=ts;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+
+  // 纸底
+  const bg=ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#f7f0de'); bg.addColorStop(0.5,'#f3ead6'); bg.addColorStop(1,'#e9dcc0');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  // 纸纹
+  ctx.globalAlpha=0.045; ctx.fillStyle='#7a6a4a';
+  for(let k=0;k<70;k++){ const yy=(k*97%H), xx=(k*211%W); ctx.fillRect(xx,yy,(k%7)*9+3,1); }
+  ctx.globalAlpha=1;
+
+  let shx=0,shy=0;
+  if(shake>0.3){ shx=(Math.random()-0.5)*shake; shy=(Math.random()-0.5)*shake; shake*=0.88; } else shake=0;
+
+  ctx.save(); ctx.translate(shx,shy);
+
+  // 城图（纸上的画）
+  if(city.complete && city.naturalWidth){
+    ctx.save();
+    ctx.shadowColor='rgba(90,70,40,0.30)'; ctx.shadowBlur=baseW*0.05; ctx.shadowOffsetY=baseW*0.012;
+    ctx.drawImage(city,ox,oy,baseW,baseW);
+    ctx.restore();
+    ctx.save(); ctx.strokeStyle='rgba(120,95,60,0.35)'; ctx.lineWidth=1.5;
+    ctx.strokeRect(ox+0.5,oy+0.5,baseW-1,baseW-1); ctx.restore();
+  }
+
+  // 街道
+  ctx.save();
+  ctx.strokeStyle='rgba(96,74,48,0.20)'; ctx.lineWidth=Math.max(1.2,r*0.055); ctx.setLineDash([r*0.3,r*0.32]);
+  for(const e of EDGES){ const A=sx(NODES[e[0]][0],NODES[e[0]][1]), B=sx(NODES[e[1]][0],NODES[e[1]][1]);
+    ctx.beginPath(); ctx.moveTo(A[0],A[1]); ctx.lineTo(B[0],B[1]); ctx.stroke(); }
+  ctx.restore();
+
+  // 街口
+  for(let i=0;i<16;i++){
+    const [px,py]=sx(NODES[i][0],NODES[i][1]);
+    if(board[i]===0){
+      ctx.beginPath(); ctx.arc(px,py,r*0.22,0,7); ctx.fillStyle='rgba(92,72,46,0.42)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(px,py,r*0.40,0,7); ctx.strokeStyle='rgba(92,72,46,0.18)'; ctx.lineWidth=1.2; ctx.stroke();
+    }
+  }
+
+  // 上一手标记
+  if(lastMove>=0 && !over){
+    const [px,py]=sx(NODES[lastMove][0],NODES[lastMove][1]);
+    const k=Math.min(1,(performance.now()-lastT)/450);
+    ctx.beginPath(); ctx.arc(px,py,r*0.5+ (1-k)*r*0.6,0,7);
+    ctx.strokeStyle='rgba(190,60,40,'+(0.75*(1-k*0.6)).toFixed(3)+')'; ctx.lineWidth=Math.max(1.6,r*0.07); ctx.stroke();
+  }
+
+  // 冲击环
+  for(let k=rings.length-1;k>=0;k--){ const R=rings[k]; R.life+=dt; const p=R.life/R.max;
+    if(p>=1){ rings.splice(k,1); continue; }
+    ctx.beginPath(); ctx.arc(R.x,R.y,R.r0+(R.r1-R.r0)*p,0,7);
+    ctx.strokeStyle='rgba('+R.col+','+((1-p)*0.6).toFixed(3)+')'; ctx.lineWidth=R.w*(1-p*0.6); ctx.stroke(); }
+
+  // 棋子
+  for(let i=0;i<16;i++){
+    const c=board[i]; if(!c) continue;
+    const [px,py]=sx(NODES[i][0],NODES[i][1]);
+    let sc=1, al=1;
+    if(placeT[i]!==undefined){ const p=(performance.now()-placeT[i])/1000;
+      const e=1-Math.pow(1-Math.min(1,Math.max(0,p)/0.24),3); sc=1.7-0.7*e; al=p<0?0:Math.min(1,p/0.09); }
+    drawSoldier(px,py,c,sc,al,Math.sin(now*1.5+i*1.7)*r*0.045);
+  }
+
+  // 沙粒
+  for(let k=parts.length-1;k>=0;k--){ const P=parts[k]; P.life+=dt;
+    if(P.life>=P.max){ parts.splice(k,1); continue; }
+    P.vy+=0.5*dt; P.vx-=0.12*dt; P.x+=P.vx*P.sz*0.55; P.y+=P.vy*P.sz*0.55;
+    const a=1-P.life/P.max;
+    ctx.fillStyle='rgba('+P.col+','+(a*0.85).toFixed(3)+')';
+    ctx.beginPath(); ctx.arc(P.x,P.y,P.sz*a,0,7); ctx.fill(); }
+
+  // 提 的字
+  for(let k=stamps.length-1;k>=0;k--){ const S=stamps[k]; S.t+=dt;
+    const tt=S.t-0.06; if(tt<0) continue;
+    const p=Math.min(1,tt/0.22), e=1-Math.pow(1-p,2.2);
+    const sz=r*2.9*(1.35-0.35*e), al=tt<0.85?1:Math.max(0,1-(tt-0.85)/0.4);
+    if(al<=0){ stamps.splice(k,1); continue; }
+    ctx.save(); ctx.globalAlpha=al*0.95; ctx.translate(S.x,S.y-r*0.6); ctx.rotate(-0.08);
+    ctx.fillStyle=S.by===PURPLE?'rgba(178,44,30,0.92)':'rgba(36,86,140,0.90)';
+    rr(-sz/2,-sz/2,sz,sz,sz*0.16); ctx.fill();
+    ctx.strokeStyle='rgba(255,244,228,0.85)'; ctx.lineWidth=Math.max(1.3,sz*0.03);
+    rr(-sz/2+sz*0.1,-sz/2+sz*0.1,sz*0.8,sz*0.8,sz*0.1); ctx.stroke();
+    ctx.fillStyle='rgba(255,246,236,0.97)'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='700 '+Math.round(sz*0.52)+'px "Songti SC","STSong",SimSun,serif';
+    ctx.fillText('提',0,-sz*0.04);
+    ctx.font='700 '+Math.round(sz*0.28)+'px system-ui,sans-serif';
+    ctx.fillText('×'+S.n,0,sz*0.28);
+    ctx.restore();
+  }
+
+  // 飘字（下不进去）
+  for(let k=floats.length-1;k>=0;k--){ const F=floats[k]; F.t+=dt;
+    if(F.t>1.1){ floats.splice(k,1); continue; }
+    ctx.save(); ctx.globalAlpha=Math.max(0,1-F.t/1.1);
+    ctx.font='600 '+Math.round(Math.max(12,W*0.033))+'px system-ui,sans-serif';
+    ctx.textAlign='center'; ctx.fillStyle='rgba(170,60,40,0.9)';
+    ctx.fillText(F.txt,F.x,F.y-r*1.2-18*F.t);
+    ctx.restore();
+  }
+
+  ctx.restore();
+
+  // ---------- 抬头 ----------
+  const INK='#2c2418';
+  ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+  ctx.fillStyle=INK;
+  ctx.font='700 '+Math.round(Math.max(26,W*0.086))+'px "Songti SC","STSong",SimSun,serif';
+  ctx.fillText('围', Math.round(W*0.07), Math.round(Math.max(56,H*0.085)));
+  ctx.font='400 '+Math.round(Math.max(11,W*0.031))+'px system-ui,sans-serif';
+  ctx.fillStyle='rgba(70,58,40,0.62)';
+  ctx.fillText('沙卒 · 四路城', Math.round(W*0.068), Math.round(Math.max(56,H*0.085))+Math.round(W*0.055));
+
+  // 提子数
+  const topY=Math.round(Math.max(46,H*0.062));
+  ctx.textAlign='right'; ctx.textBaseline='middle';
+  ctx.font='500 '+Math.round(Math.max(11,W*0.031))+'px system-ui,sans-serif';
+  ctx.fillStyle='rgba(80,66,46,0.62)';
+  ctx.fillText('提子',W-Math.round(W*0.07),topY);
+  const chip=(x,label,val,col)=>{ const cw=Math.max(52,W*0.145), ch=Math.max(26,W*0.072);
+    rr(x-cw,topY+Math.round(W*0.028),cw,ch,ch*0.34); ctx.fillStyle=col; ctx.fill();
+    ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.font='600 '+Math.round(Math.max(11,W*0.029))+'px system-ui,sans-serif';
+    ctx.fillStyle='rgba(255,252,244,0.95)'; ctx.fillText(label,x-cw+ch*0.3,topY+Math.round(W*0.028)+ch*0.5+1);
+    ctx.textAlign='right';
+    ctx.font='700 '+Math.round(Math.max(12,W*0.034))+'px system-ui,sans-serif';
+    ctx.fillText(String(val),x-ch*0.28,topY+Math.round(W*0.028)+ch*0.5+1); };
+  const cw=Math.max(52,W*0.145), gap=Math.round(W*0.025);
+  chip(W-Math.round(W*0.07),'紫',caps[PURPLE],'rgba(122,72,176,0.92)');
+  chip(W-Math.round(W*0.07)-cw-gap,'蓝',caps[BLUE],'rgba(44,104,166,0.90)');
+
+  // 底部一句
+  const ty=Math.round(H*0.855);
+  ctx.textAlign='center'; ctx.textBaseline='alphabetic';
+  ctx.font='600 '+Math.round(Math.max(15,W*0.042))+'px system-ui,sans-serif';
+  ctx.fillStyle=INK; ctx.fillText(msg,W/2,ty);
+  if(sub){ ctx.font='400 '+Math.round(Math.max(11.5,W*0.032))+'px system-ui,sans-serif';
+    ctx.fillStyle='rgba(80,66,46,0.62)'; ctx.fillText(sub,W/2,ty+Math.round(Math.max(18,W*0.05))); }
+
+  // 按钮
+  BTN=[];
+  const bh=Math.max(46,W*0.122), byy=H-Math.round(Math.max(22,H*0.032))-bh;
+  const mk=(label,cx,w,fn,primary)=>{ const x=cx-w/2; BTN.push({x:x,y:byy,w:w,h:bh,fn:fn});
+    rr(x,byy,w,bh,bh*0.32);
+    if(primary){ ctx.fillStyle='rgba(178,64,44,0.94)'; ctx.fill(); }
+    else { ctx.fillStyle='rgba(255,252,244,0.85)'; ctx.fill(); ctx.strokeStyle='rgba(96,74,48,0.35)'; ctx.lineWidth=1.2; ctx.stroke(); }
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='600 '+Math.round(Math.max(13,W*0.036))+'px system-ui,sans-serif';
+    ctx.fillStyle=primary?'rgba(255,250,244,0.98)':INK;
+    ctx.fillText(label,cx,byy+bh/2+1); };
+  if(over){ mk('再 来 一 局', W/2, Math.max(150,W*0.52), ()=>start(), true); }
+  else { mk('退一步', W*0.30, Math.max(96,W*0.30), undo, false); mk('重 来', W*0.70, Math.max(96,W*0.30), ()=>start(), false); }
+}
+
+// ---------- 主循环 ----------
+function loop(ts){
+  if(thinking && performance.now()>=aiAt){ aiTurn(); }
+  draw(ts);
+  requestAnimationFrame(loop);
+}
+resize(); start(); requestAnimationFrame(loop);
+window.__dbg=()=>({board:Array.from(board),toMove:toMove,over:over,caps:caps,thinking:thinking,legalP:legalMoves(board,PURPLE).length});
+window.__play=(i)=>{ if(over||thinking||toMove!==PURPLE) return 'blocked'; const r2=tryMove(board,i,PURPLE); if(!r2||r2.illegal) return 'illegal'; doMove(i,PURPLE,true); toMove=BLUE; thinking=true; aiAt=performance.now()+200; return 'ok'; };
+window.__ai=()=>{ if(thinking){ aiTurn(); } return 'done'; };
+}catch(err){
+  document.body.insertAdjacentHTML('beforeend','<pre style="color:#a33;padding:12px;font:13px monospace">'+String(err&&err.stack||err)+'</pre>');
+}
+})();
+</script>
+</body>
+</html>
